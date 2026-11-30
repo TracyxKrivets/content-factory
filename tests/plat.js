@@ -1,95 +1,103 @@
 const path = require("path");
 const APP = require("url").pathToFileURL(path.join(__dirname, "../web/dist/content-factory.html")).href;
-const FIX = (f) => path.join(__dirname, "fixtures", f);
 const OUT = (f) => path.join(__dirname, "out", f);
-// Platforms + Sora: TikTok + Douyin picked, Auto length, Sora on every scene.
-// Mocks Anthropic (writer) and OpenAI /v1/videos (Sora) at the network level.
-const { chromium } = require("playwright"); const fs = require("fs");
-const URL = APP;
-const CLIP = fs.readFileSync(FIX("cuts.webm"));
-const SHORT = ["凌晨三点，电梯停在了十三楼。", "可这栋楼根本没有十三楼。", "门开了，外面一片漆黑。", "有人轻轻说：你终于来了。", "第二天，监控里只有我一个人。"];
-const LONG = Array.from({ length: 11 }, (_, i) => `第${i + 1}个细节：老住户都知道，电梯会在深夜自己停下，走廊冷得出奇。`);
+// Platforms + the user's own formats + series outlines.
+// TikTok, YouTube Shorts and Snapchat at Auto length: each video gets its platform's own best length.
+// A saved format and a saved series go into the prompts, and a second batch carries on the episodes.
+const { chromium } = require("playwright");
+const LINES = (n, w) => Array.from({ length: n }, (_, i) => `Line ${i + 1}: ` + Array.from({ length: w }, (_, j) => "word" + j).join(" ") + ".");
 const prompts = [];
-let jobs = 0, polls = 0, sizes = [], secs = [];
+let fails = 0;
+const check = (name, ok, extra = "") => { console.log((ok ? "ok   " : "FAIL ") + name, extra); if (!ok) fails++; };
 (async () => {
   const b = await chromium.launch();
-  const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } });
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 1100 } });
   await ctx.addInitScript(() => {
     if (!localStorage.getItem("cf-init")) {
       localStorage.setItem("cf-init", "1");
-      localStorage.setItem("cf-keys", JSON.stringify({ ANTHROPIC_API_KEY: "sk-ant-test-123456", OPENAI_API_KEY: "sk-test-123456" }));
-      localStorage.setItem("cf-roles", JSON.stringify({ writer: "anthropic", voice: "no-voice", visuals: "sora" }));
-      localStorage.setItem("cf-sora", JSON.stringify({ model: "sora-2", mode: "all" }));
+      localStorage.setItem("cf-keys", JSON.stringify({ ANTHROPIC_API_KEY: "sk-ant-test-123456" }));
+      localStorage.setItem("cf-roles", JSON.stringify({ writer: "anthropic", voice: "no-voice", visuals: "offline-cards" }));
     }
   });
+  let ep = 0;
   await ctx.route("https://api.anthropic.com/**", async (route) => {
     const body = JSON.parse(route.request().postData() || "{}");
     const t = (body.system || "") + "\n" + body.messages.map((m) => (typeof m.content === "string" ? m.content : m.content.map((c) => c.text || "").join(""))).join("\n");
     prompts.push(t);
     let out;
     if (body.max_tokens === 1) out = "ok";
-    else if (/Design a style/.test(t)) out = JSON.stringify({ name: "都市怪谈", emoji: "🛗", description: "Short eerie stories", hookStyle: "impossible fact", structure: "setup, wrongness, twist", visualStyle: "dark hallway, cold light", voiceStyle: "low calm", captionStyle: "bold-yellow", musicStyle: "dark-drone", lengthSec: 30 });
+    else if (/Design a style/.test(t)) out = JSON.stringify({ name: "Live updates", emoji: "📱", description: "Real-time horror updates", hookStyle: "timestamp", structure: "update, worse, cliffhanger", visualStyle: "dark phone flash photos", voiceStyle: "nervous whisper", captionStyle: "clean-white", musicStyle: "dark-drone", lengthSec: 40 });
+    else if (/video ideas|NEXT \d+ episodes/.test(t)) { const n = Number((t.match(/NEXT (\d+) episodes/) || t.match(/Give (\d+)/) || [])[1] || 1); out = JSON.stringify({ ideas: Array.from({ length: n }, () => (++ep, { title: `Ep ${ep}: the mask moves`, angle: `Episode ${ep} happens` })) }); }
     else if (/Score 1-10/.test(t)) out = JSON.stringify({ hook: 8, pacing: 8, escalation: 8, ending: 8, rules: 9, issues: [], pass: true });
-    else if (/image prompt/.test(t)) { const n = Number((t.match(/exactly (\d+) items/) || [])[1] || 5); out = JSON.stringify({ scenes: Array.from({ length: n }, (_, i) => ({ visual: "dark elevator hallway " + i, search: "elevator" })) }); }
-    else if (/must run over/.test(t)) out = JSON.stringify({ title: "十三楼", lines: LONG, caption: "这栋楼没有十三楼", hashtags: ["#怪谈"], posts: { tiktok: { caption: "There is no 13th floor", hashtags: ["#scary", "#story", "#creepy", "#horror", "#fyp", "#extra1"] }, douyin: { title: "这栋楼根本没有十三楼，可电梯停在了那里，这是一个超过五十五个字的非常非常长的标题用来测试截断功能是否正常", caption: "凌晨三点", hashtags: ["#怪谈", "#悬疑"] } } });
-    else out = JSON.stringify({ title: "十三楼", lines: SHORT, caption: "这栋楼没有十三楼", hashtags: ["#怪谈"] });
+    else if (/image prompt/.test(t)) { const n = Number((t.match(/exactly (\d+) items/) || [])[1] || 5); out = JSON.stringify({ scenes: Array.from({ length: n }, (_, i) => ({ visual: "dark hallway " + i, search: "hallway" })) }); }
+    else { const sec = Number((t.match(/Length: (\d+)s/) || [])[1] || 40); out = JSON.stringify({ title: "Update 4", lines: LINES(Math.round(sec / 3.5), 7), caption: "It moved again", hashtags: ["#horror"] }); }
     await route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify({ content: [{ type: "text", text: out }], usage: { input_tokens: 100, output_tokens: 100 } }) });
   });
-  await ctx.route("https://api.openai.com/v1/videos**", async (route) => {
-    const u = route.request().url(), m = route.request().method();
-    const H = { "access-control-allow-origin": "*" };
-    if (m === "POST") {
-      const body = route.request().postDataBuffer().toString("latin1");
-      sizes.push((body.match(/name="size"\r\n\r\n([^\r]+)/) || [])[1]);
-      secs.push((body.match(/name="seconds"\r\n\r\n([^\r]+)/) || [])[1]);
-      jobs++;
-      return route.fulfill({ status: 200, contentType: "application/json", headers: H, body: JSON.stringify({ id: "video_" + jobs, status: jobs === 1 ? "queued" : "completed", model: "sora-2" }) });
-    }
-    if (/\/content/.test(u)) return route.fulfill({ status: 200, contentType: "video/webm", headers: H, body: CLIP });
-    polls++;
-    return route.fulfill({ status: 200, contentType: "application/json", headers: H, body: JSON.stringify({ id: u.split("/").pop(), status: "completed" }) });
-  });
   const p = await ctx.newPage(); p.on("pageerror", (e) => console.log("PAGEERROR", e.message));
-  p.on("console", (m) => m.type() === "error" && console.log("console:", m.text().slice(0, 200)));
-  await p.goto(URL); await p.waitForSelector("text=GENERATE VIDEOS"); await p.waitForTimeout(600);
-  // Connect page shows Sora options
+  await p.goto(APP); await p.waitForSelector("text=GENERATE VIDEOS"); await p.waitForTimeout(600);
+
+  // Sora is gone from Connect AI
   await p.click("nav .link:has-text('Connect')"); await p.waitForTimeout(400);
-  console.log("Sora option shown:", await p.isVisible("text=Sora AI video"), "| cost line:", (await p.textContent("text=/Roughly/")).slice(0, 80));
-  await p.screenshot({ path: OUT("p0-connect.png"), fullPage: true });
+  check("no Sora on Connect page", !(await p.isVisible("text=Sora")));
   await p.click("nav .link:has-text('Make')"); await p.waitForTimeout(300);
-  await p.fill("textarea >> nth=0", "Make 1 creepy elevator story");
-  await p.click("button.chip:has-text('TikTok')");
-  await p.click("button.chip:has-text('Douyin')");
-  await p.click("button.chip:has-text('30 sec')");
-  console.log("raised note:", await p.isVisible("text=/made at least 70 seconds/"));
-  await p.click("text=Make them in Chinese");
-  console.log("language now:", await p.inputValue("select"), "| AI label note:", await p.isVisible("text=/AI生成/"));
+
+  // main platforms up front, the rest folded away
+  for (const n of ["TikTok", "YouTube Shorts", "Snapchat Spotlight"]) check("main chip " + n, await p.isVisible(`button.chip:has-text('${n}')`));
+  check("Douyin folded under More", !(await p.isVisible("button.chip:has-text('Douyin')")));
+
+  // save a format
+  await p.fill("textarea >> nth=0", "Make 2 episodes");
+  await p.fill("input.input >> nth=0", "Live updates horror");
+  await p.click("text=/Save “Live updates horror” as a format/");
+  await p.fill("textarea >> nth=1", "Open with a timestamp like Update 4 - 2:13 AM. Nervous whisper. End on a cliffhanger.");
+  await p.click("button:has-text('Save format')"); await p.waitForTimeout(300);
+  check("format chip shown", await p.isVisible("button.chip:has-text('⭐ Live updates horror')"));
+  check("format saved", (await p.evaluate(() => JSON.parse(localStorage.getItem("cf-formats") || "[]"))).length === 1);
+
+  // new series
+  await p.click("button.chip:has-text('New series')");
+  await p.fill("input[placeholder^='Series name']", "The Red Mask");
+  await p.fill("textarea[placeholder^='Who it']", "Entity: a red tengu mask. Rule: never look up at the roof. Victim 1: Daniel, 23, Gifu.");
+  await p.click("button:has-text('Save series')"); await p.waitForTimeout(300);
+  check("series chip on", await p.isVisible("button.chip.on:has-text('The Red Mask')"));
+
+  // platforms, Auto length
+  for (const n of ["TikTok", "YouTube Shorts", "Snapchat Spotlight"]) await p.click(`button.chip:has-text('${n}')`);
+  const lens = await p.$$eval(".plat-lens .badge", (els) => els.map((e) => e.textContent.trim()));
+  console.log("   length badges:", lens.join(" | "));
+  check("per-platform lengths shown", lens.some((x) => /TikTok: 70–90/.test(x)) && lens.some((x) => /YouTube: 30–60/.test(x)) && lens.some((x) => /Snapchat: 70–90/.test(x)));
   await p.screenshot({ path: OUT("p1-home.png"), fullPage: true });
-  const t0 = Date.now();
+
   await p.click("text=GENERATE VIDEOS");
   await p.waitForSelector("text=All done", { timeout: 400000 });
-  console.log("done in", Math.round((Date.now() - t0) / 1000), "s");
-  const all = await p.evaluate(async () => (await window.__cf.db.all("videos")).map((v) => ({ platform: v.platform, secs: v.steps.final_check.output.seconds, rep: v.steps.final_check.output.platforms, posts: Object.keys(v.steps.script.output.posts || {}) })));
-  for (const x of all) console.log("VIDEO", x.platform, x.secs.toFixed(1) + "s", JSON.stringify(Object.fromEntries(Object.entries(x.rep).map(([k, r]) => [k, r.ok]))), "posts:", x.posts.join());
+  let vs = await p.evaluate(async () => (await window.__cf.db.all("videos")).map((v) => ({ platform: v.platform, title: v.title, secs: v.steps.final_check.output?.seconds })));
+  for (const v of vs) console.log("   VIDEO", v.platform, v.title, v.secs?.toFixed(1) + "s");
+  check("6 videos (2 episodes x 3 platforms)", vs.length === 6);
+  const byPlat = (id) => vs.filter((v) => v.platform === id).map((v) => v.secs);
+  check("TikTok over 1 min", byPlat("tiktok").every((s) => s > 61));
+  check("Snapchat over 1 min", byPlat("snapchat").every((s) => s >= 60));
+  check("Shorts shorter than TikTok", Math.max(...byPlat("youtube")) < Math.min(...byPlat("tiktok")));
+  const sp = prompts.filter((x) => /Hook style/.test(x));
+  check("script prompt has format rules", sp.every((x) => /Format rules from the user[\s\S]*cliffhanger/.test(x)));
+  check("script prompt has outline", sp.every((x) => /Series outline from the user[\s\S]*tengu/.test(x)));
+  check("ideas start at episode 1", prompts.some((x) => /NEXT 2 episodes/.test(x) && /Start from episode 1/.test(x)));
   const proj = await p.evaluate(async () => (await window.__cf.db.all("projects"))[0]);
-  const v = await p.evaluate(async () => (await window.__cf.db.all("videos"))[0]);
-  console.log("project:", proj.platforms.join(","), "lengthSec", proj.lengthSec, "minSec", proj.minSec, "aiLabel", proj.aiLabel, "cost $" + proj.cost.toFixed(2));
-  const sp = prompts.find((x) => /Hook style/.test(x));
-  console.log("script prompt: rules", /must follow every rule/.test(sp), "| 1-min rule", /at least 65 seconds/.test(sp), "| china rule", /absolute words/.test(sp), "| posts spec", /"posts":\{"tiktok"/.test(sp));
-  console.log("check prompt has rules score:", /"rules":0/.test(prompts.find((x) => /Score 1-10/.test(x))));
-  console.log("lengthen rewrite happened:", prompts.some((x) => /must run over 64s/.test(x)), "| lines now", v.steps.script.output.lines.length, "| scenes", v.steps.scenes.output.length);
-  console.log("narration secs:", v.steps.voice.output.duration.toFixed(1), "| final secs:", v.steps.final_check.output.seconds.toFixed(1));
-  console.log("sora jobs:", jobs, "polls:", polls, "sizes:", [...new Set(sizes)].join(), "clip seconds:", [...new Set(secs)].join(), "| clips used:", v.steps.visuals.output.clips);
-  const posts = v.steps.script.output.posts;
-  console.log("posts: tiktok tags", posts.tiktok.hashtags.length, "(max 5) | douyin title chars", [...posts.douyin.title].length, "(max 55)");
-  console.log("report:", JSON.stringify(Object.fromEntries(Object.entries(v.steps.final_check.output.platforms).map(([k, r]) => [k, r.ok]))));
+  check("project keeps series + format", proj.seriesName === "The Red Mask" && /cliffhanger/.test(proj.formatNote));
+
+  // second batch carries on
+  await p.click("nav .link:has-text('Make')"); await p.waitForTimeout(400);
+  await p.fill("textarea >> nth=0", "Make 1 episode");
+  await p.click("button.chip:text-is('1')");
+  check("format still picked", await p.isVisible("button.chip.on:has-text('⭐ Live updates horror')"));
+  check("series still picked", await p.isVisible("button.chip.on:has-text('The Red Mask')"));
+  const n0 = prompts.length;
+  await p.click("text=GENERATE VIDEOS");
+  await p.waitForSelector("text=All done", { timeout: 400000 });
+  const ip = prompts.slice(n0).find((x) => /NEXT 1 episodes/.test(x)) || "";
+  check("next batch continues after Ep 2", /Episodes already made/.test(ip) && /Ep 2:/.test(ip), ip.match(/Episodes already made[^]*?\n\n?/)?.[0]?.slice(0, 120));
+  vs = await p.evaluate(async () => (await window.__cf.db.all("videos")).map((v) => v.title));
+  check("Ep 3 made", vs.some((t) => /Ep 3/.test(t)));
   await p.screenshot({ path: OUT("p2-project.png"), fullPage: true });
-  await p.click(".badge.plat >> nth=1"); await p.waitForTimeout(300);
-  await p.screenshot({ path: OUT("p3-badge.png") });
-  console.log("douyin modal: copy btn", await p.isVisible("text=/Copy Douyin post text/"), "| AI step", await p.isVisible("text=/内容由AI生成/"));
-  await p.keyboard.press("Escape");
-  const b64 = await p.evaluate(async (k) => { const blob = await window.__cf.blobs.get(k); return await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(blob); }); }, v.steps.assemble.output.key);
-  fs.writeFileSync(OUT("plat.mp4"), Buffer.from(b64, "base64"));
-  console.log("saved", fs.statSync(OUT("plat.mp4")).size, "bytes");
+  console.log(fails ? `${fails} FAILED` : "all checks passed");
   await b.close();
 })();

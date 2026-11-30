@@ -40,7 +40,9 @@ function HomePage() {
         setBusy(false);
         return;
       }
-      const p = await createProject({ request: text, contentType: type, count: last.count, lengthSec: last.lengthSec, language: last.language, refs: { links, note: (refs.note || "").trim(), files: studied }, platforms: last.platforms || [], aiLabel: last.aiLabel });
+      const fmt = findFormat(type);
+      const series = mySeries().find((x) => x.id === last.seriesId);
+      const p = await createProject({ request: text, contentType: type, count: last.count, lengthSec: last.lengthSec, language: last.language, refs: { links, note: (refs.note || "").trim(), files: studied }, platforms: last.platforms || [], aiLabel: last.aiLabel, formatNote: fmt?.how, series });
       LS.removeItem("cf-draft");
       if (type.trim()) LS.setItem("cf-types", JSON.stringify([type.trim(), ...recentTypes.filter((t) => t !== type.trim())].slice(0, 6)));
       go("project-" + p.id);
@@ -56,12 +58,8 @@ function HomePage() {
       onKeyDown=${(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && generate()} autofocus />
     ${!text && html`<div class="chips" style="margin-top:10px">${EXAMPLES.map((ex) => html`<button class="chip" style="font-size:14px" onClick=${() => setText(ex)}>💡 ${ex.replace(/^Make /, "").slice(0, 48)}…</button>`)}</div>`}
 
-    <div style="margin-top:22px">
-      <label class="lbl">What type of content? <span class="small dim">(optional: leave empty and I'll figure it out)</span></label>
-      <input class="input" value=${type} placeholder="e.g. scary stories with a twist, fast facts, gym motivation, product reviews"
-        onInput=${(e) => setType(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && generate()} />
-      ${recentTypes.length > 0 && html`<div class="chips" style="margin-top:8px">${recentTypes.map((t) => html`<button class=${"chip" + (t === type ? " on" : "")} style="font-size:14px;min-height:40px" onClick=${() => setType(t === type ? "" : t)}>${t}</button>`)}</div>`}
-    </div>
+    <${FormatBox} type=${type} setType=${setType} recentTypes=${recentTypes} onEnter=${generate} />
+    <${SeriesBox} seriesId=${last.seriesId} setSeriesId=${(id) => setLast({ ...last, seriesId: id || undefined })} />
 
     <div class="opts">
       <div><label class="lbl">How many videos?</label><div class="chips">
@@ -69,7 +67,7 @@ function HomePage() {
         <input class="input numbox" type="number" min="1" max="50" placeholder="Other" value=${[0, 1, 3, 5, 10, 20].includes(last.count || 0) ? "" : last.count}
           onInput=${(e) => setLast({ ...last, count: clamp(Number(e.target.value) || 0, 0, 50) || undefined })} />
       </div></div>
-      <div><label class="lbl">How long is each video?</label><div class="chips">
+      <div><label class="lbl">How long is each video? <span class="small dim">${last.platforms?.length ? "(Auto = each platform's best length)" : ""}</span></label><div class="chips">
         ${[0, 15, 30, 45, 60, 90].map((n) => html`<button class=${"chip" + ((last.lengthSec || 0) === n ? " on" : "")} onClick=${() => setLast({ ...last, lengthSec: n || undefined })}>${n === 0 ? "Auto" : n < 60 ? `${n} sec` : `${n / 60 === 1 ? "1 min" : "1.5 min"}`}</button>`)}
       </div></div>
       <div><label class="lbl">Language</label>
@@ -100,8 +98,8 @@ function HomePage() {
 
     <div class="gen-bar">
       <button class="btn primary huge" onClick=${generate} disabled=${busy}>${busy ? html`<span class="spin">◐</span>` : "GENERATE VIDEOS"}</button>
-      <${CostLine} count=${count * Math.max(1, last.platforms?.length || 1)} lengthSec=${last.lengthSec || 30} minSec=${payMinSec(last.platforms || [])} />
-      <p class="dim small" style="text-align:center;margin-top:10px">${last.platforms?.length ? `${count * last.platforms.length} video${count * last.platforms.length > 1 ? "s" : ""} (${count} per platform)` : `${count} video${count > 1 ? "s" : ""}`}${type.trim() ? ` · ${type.trim().slice(0, 40)}` : ""}${last.lengthSec ? ` · ${last.lengthSec} sec each` : ""}${last.language && last.language !== "English" ? ` · ${last.language}` : ""}${last.platforms?.length ? ` · for ${pickPlatforms(last.platforms).map((p) => p.name.split(" ")[0]).join(", ")}` : ""}</p>
+      <${CostLine} count=${count} lengths=${(last.platforms?.length ? last.platforms : [null]).map((id) => (id ? platformLength(id, { userSec: last.lengthSec, styleSec: 45 }) : last.lengthSec || 30))} />
+      <p class="dim small" style="text-align:center;margin-top:10px">${last.platforms?.length ? `${count * last.platforms.length} video${count * last.platforms.length > 1 ? "s" : ""} (${count} per platform)` : `${count} video${count > 1 ? "s" : ""}`}${type.trim() ? ` · ${type.trim().slice(0, 40)}` : ""}${mySeries().find((x) => x.id === last.seriesId) ? ` · series: ${mySeries().find((x) => x.id === last.seriesId).name}` : ""}${last.lengthSec && !last.platforms?.length ? ` · ${last.lengthSec} sec each` : ""}${last.language && last.language !== "English" ? ` · ${last.language}` : ""}${last.platforms?.length ? ` · for ${pickPlatforms(last.platforms).map((p) => p.name.split(" ")[0]).join(", ")}` : ""}</p>
     </div>
 
     ${recent?.length > 0 && html`<div style="margin-top:40px">
@@ -114,12 +112,111 @@ function HomePage() {
   </div>`;
 }
 
+// ---------------------------------------------------------------- the user's own formats + series
+const myFormats = () => loadSetting("cf-formats", []);
+const mySeries = () => loadSetting("cf-series", []);
+const findFormat = (name) => myFormats().find((f) => f.name.trim().toLowerCase() === String(name || "").trim().toLowerCase());
+
+/** Content type box + the formats Tracy saved (name + how it works). Nothing is built in. */
+function FormatBox({ type, setType, recentTypes, onEnter }) {
+  const [list, setList] = useState(myFormats);
+  const [edit, setEdit] = useState(null); // { id?, name, how }
+  const save = (next) => {
+    setList(next);
+    saveSetting("cf-formats", next);
+  };
+  const sel = list.find((f) => f.name.trim().toLowerCase() === type.trim().toLowerCase());
+  const others = recentTypes.filter((t) => !list.some((f) => f.name.trim().toLowerCase() === t.toLowerCase()));
+  function done() {
+    const name = edit.name.trim().slice(0, 60);
+    if (!name) return toast("Give the format a name first", true);
+    if (list.some((f) => f.id !== edit.id && f.name.trim().toLowerCase() === name.toLowerCase())) return toast("You already have a format with that name", true);
+    const f = { id: edit.id || uid(), name, how: edit.how.trim().slice(0, 2000) };
+    save(edit.id ? list.map((x) => (x.id === edit.id ? f : x)) : [...list, f]);
+    setType(name);
+    setEdit(null);
+    toast("Format saved ✓");
+  }
+  async function remove(f) {
+    if (!(await confirmBox({ title: `Delete “${f.name}”?`, body: "Videos you already made keep it. It just won't be in your list anymore.", yes: "Delete" }))) return;
+    save(list.filter((x) => x.id !== f.id));
+    if (sel?.id === f.id) setType("");
+  }
+  return html`<div style="margin-top:22px">
+    <label class="lbl">What type of content? <span class="small dim">(optional: leave empty and I'll figure it out)</span></label>
+    <input class="input" value=${type} placeholder="e.g. scary stories with a twist, fast facts, gym motivation, product reviews"
+      onInput=${(e) => setType(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && onEnter()} />
+    ${(list.length > 0 || others.length > 0) && html`<div class="chips" style="margin-top:8px">
+      ${list.map((f) => html`<button class=${"chip" + (sel?.id === f.id ? " on" : "")} style="font-size:14px;min-height:40px" title=${f.how} onClick=${() => setType(sel?.id === f.id ? "" : f.name)}>⭐ ${f.name}</button>`)}
+      ${others.map((t) => html`<button class=${"chip" + (t === type ? " on" : "")} style="font-size:14px;min-height:40px" onClick=${() => setType(t === type ? "" : t)}>${t}</button>`)}</div>`}
+    ${!edit && sel && html`<div class="card" style="margin-top:10px;padding:12px">
+      <div class="small"><b>⭐ ${sel.name}</b>${sel.how ? html`<div class="dim" style="white-space:pre-wrap;margin-top:4px">${sel.how}</div>` : html`<span class="dim"> · no rules written yet</span>`}</div>
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn small" onClick=${() => setEdit({ ...sel })}>✏️ Edit</button><button class="btn small" onClick=${() => remove(sel)}>🗑 Delete</button></div></div>`}
+    ${!edit && !sel && html`<button class="btn small" style="margin-top:10px" onClick=${() => setEdit({ name: type.trim(), how: "" })}>💾 ${type.trim() ? `Save “${type.trim().slice(0, 30)}” as a format` : "New format"}</button>`}
+    ${edit && html`<div class="card" style="margin-top:10px;padding:12px;display:grid;gap:8px">
+      <label class="lbl small" style="margin:0">Format name</label>
+      <input class="input" value=${edit.name} placeholder="e.g. Live updates horror" onInput=${(e) => setEdit({ ...edit, name: e.target.value })} />
+      <label class="lbl small" style="margin:0">How it works <span class="dim">(the AI follows this for every video in this format)</span></label>
+      <textarea class="input" rows="5" value=${edit.how} placeholder=${"e.g. A regular person posts real-time updates while something goes wrong.\nOpen with “Update 4 — 2:13 AM”.\nNervous whispered first-person voice. 1–2 dark phone-flash photos.\nEnd every video on a cliffhanger."}
+        onInput=${(e) => setEdit({ ...edit, how: e.target.value })} />
+      <div class="row" style="gap:8px"><button class="btn primary small" onClick=${done}>Save format</button><button class="btn small" onClick=${() => setEdit(null)}>Cancel</button></div></div>`}
+  </div>`;
+}
+
+/** Series outlines: one story told over many videos. New batches carry on from the episodes already made. */
+function SeriesBox({ seriesId, setSeriesId }) {
+  const [list, setList] = useState(mySeries);
+  const [draft, setDraft] = useState(null); // new series being written
+  const sel = list.find((x) => x.id === seriesId);
+  const save = (next) => {
+    setList(next);
+    saveSetting("cf-series", next);
+  };
+  const timer = useRef(null);
+  function change(patch) {
+    const next = list.map((x) => (x.id === sel.id ? { ...x, ...patch } : x));
+    setList(next);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => saveSetting("cf-series", next), 600);
+  }
+  function add() {
+    const name = draft.name.trim().slice(0, 60);
+    if (!name) return toast("Give the series a name first", true);
+    if (!draft.outline.trim()) return toast("Write the outline first ✍️", true);
+    const x = { id: uid(), name, outline: draft.outline.trim().slice(0, 4000) };
+    save([...list, x]);
+    setSeriesId(x.id);
+    setDraft(null);
+    toast("Series saved ✓");
+  }
+  async function remove() {
+    if (!(await confirmBox({ title: `Delete “${sel.name}”?`, body: "Videos you already made stay. The outline just won't be in your list anymore.", yes: "Delete" }))) return;
+    save(list.filter((x) => x.id !== sel.id));
+    setSeriesId(null);
+  }
+  return html`<div class="card" style="margin-top:22px">
+    <label class="lbl" style="margin:0">📖 Series outline <span class="small dim">(optional: for a story told over many videos)</span></label>
+    <div class="chips" style="margin-top:10px">
+      <button class=${"chip" + (!sel && !draft ? " on" : "")} onClick=${() => { setSeriesId(null); setDraft(null); }}>No series</button>
+      ${list.map((x) => html`<button class=${"chip" + (sel?.id === x.id ? " on" : "")} onClick=${() => { setSeriesId(x.id); setDraft(null); }}>📖 ${x.name}</button>`)}
+      <button class=${"chip" + (draft ? " on" : "")} onClick=${() => { setSeriesId(null); setDraft({ name: "", outline: "" }); }}>＋ New series</button></div>
+    ${sel && html`<div style="display:grid;gap:8px;margin-top:10px">
+      <textarea class="input" rows="7" value=${sel.outline} onInput=${(e) => change({ outline: e.target.value })} />
+      <div class="row" style="gap:8px;flex-wrap:wrap"><span class="small dim" style="flex:1;min-width:200px">✓ Saved automatically. Each batch picks up after the episodes you already made in this series.</span><button class="btn small" onClick=${remove}>🗑 Delete series</button></div></div>`}
+    ${draft && html`<div style="display:grid;gap:8px;margin-top:10px">
+      <input class="input" value=${draft.name} placeholder="Series name, e.g. The Red Mask, season 1" onInput=${(e) => setDraft({ ...draft, name: e.target.value })} />
+      <textarea class="input" rows="7" value=${draft.outline} placeholder=${"Who it's about, where, the rules, and how it ends. e.g.\nEntity: a red tengu mask. Rule: if you hear footsteps on the roof, don't look up.\nVictim 1: Daniel, 23, English teacher in rural Gifu, winter. 4 episodes.\nVictim 2: …\nClue linking everyone: the same mask. Finale: victim 8 connects them all."}
+        onInput=${(e) => setDraft({ ...draft, outline: e.target.value })} />
+      <div class="row" style="gap:8px"><button class="btn primary small" onClick=${add}>Save series</button><button class="btn small" onClick=${() => setDraft(null)}>Cancel</button></div></div>`}
+  </div>`;
+}
+
 /** "About $0.40 for these videos · $9.60 left of your budget" under the Generate button. */
-function CostLine({ count, lengthSec, minSec }) {
+function CostLine({ count, lengths }) {
   const m = useData(() => monthSpend());
   useData(async () => keys.all());
-  const per = estimateVideoCost(Math.max(lengthSec, minSec ? minSec + 9 : 0));
-  const total = per * count;
+  const total = lengths.reduce((t, sec) => t + estimateVideoCost(sec), 0) * count;
+  count = count * lengths.length;
   const b = budget();
   const left = b.monthly ? b.monthly - (m?.total || 0) : null;
   if (!total && left == null) return null;
@@ -134,24 +231,24 @@ function CostLine({ count, lengthSec, minSec }) {
 function PlatformPicker({ last, setLast, count }) {
   const ids = last.platforms || [];
   const toggle = (id) => setLast({ ...last, platforms: ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id] });
-  const min = payMinSec(ids);
   const n = Math.max(1, count || 1);
-  const payList = pickPlatforms(ids).filter((p) => p.payMinSec);
-  const payers = payList.map((p) => p.name).join(" and ") + (payList.length === 1 ? " only pays" : " only pay");
   const china = hasChina(ids);
-  const group = (region, title) => html`<div><div class="small dim" style="margin:8px 0 6px">${title}</div><div class="chips">
-    ${PLATFORMS.filter((p) => p.region === region).map((p) => html`<button class=${"chip" + (ids.includes(p.id) ? " on" : "")} onClick=${() => toggle(p.id)} aria-pressed=${ids.includes(p.id)}>${ids.includes(p.id) ? "✓ " : ""}${p.emoji} ${p.name}</button>`)}</div></div>`;
+  const more = PLATFORMS.filter((p) => !p.main);
+  const chip = (p) => html`<button class=${"chip" + (ids.includes(p.id) ? " on" : "")} onClick=${() => toggle(p.id)} aria-pressed=${ids.includes(p.id)}>${ids.includes(p.id) ? "✓ " : ""}${p.emoji} ${p.name}</button>`;
+  const lenOf = (p) => (last.lengthSec ? `${platformLength(p.id, { userSec: last.lengthSec })} sec` : autoLengthLabel(p));
   return html`<div class="card" style="margin-top:22px">
     <label class="lbl" style="margin:0">📲 Where will you post them? <span class="small dim">(pick any: the videos follow each platform's money rules)</span></label>
-    ${group("global", "Global")}
-    ${group("china", "China")}
+    <div class="chips" style="margin-top:10px">${PLATFORMS.filter((p) => p.main).map(chip)}</div>
+    <details style="margin-top:8px" open=${more.some((p) => ids.includes(p.id))}><summary class="small dim" style="padding:4px 0">More platforms</summary>
+      <div class="chips" style="margin-top:6px">${more.map(chip)}</div></details>
     ${ids.length > 0 && html`<div style="display:grid;gap:6px;margin-top:12px">
-      <p class="small" style="margin:0">🎬 One video per platform, each made for that platform: ${n} × ${ids.length} = <b>${n * ids.length} video${n * ids.length > 1 ? "s" : ""}</b>.</p>
-      ${min > 0 && html`<p class="small" style="margin:0">⏱ ${payers} for videos over 1 minute, so the ${payList.map((p) => p.name.split(" ")[0]).join(" and ")} ${n * payList.length > 1 ? "videos are" : "video is"} made at least ${Math.max(last.lengthSec || 0, min + 9)} seconds${pickPlatforms(ids).length > payList.length ? `; the others keep ${last.lengthSec ? `your ${last.lengthSec} seconds` : "the Auto length"}` : ""}.</p>`}
+      <p class="small" style="margin:0">🎬 Each video is made once per platform, at that platform's best length for earning: ${n} × ${ids.length} = <b>${n * ids.length} video${n * ids.length > 1 ? "s" : ""}</b>.</p>
+      <div class="chips plat-lens">${pickPlatforms(ids).map((p) => html`<span class="badge" title=${p.payMinSec ? `${p.name} only pays for videos over 1 minute` : ""}>${p.emoji} ${p.name.split(" ")[0]}: ${lenOf(p)}</span>`)}</div>
+      ${last.lengthSec > 0 && pickPlatforms(ids).some((p) => p.payMinSec && last.lengthSec < p.payMinSec + 9) && html`<p class="small" style="margin:0">⏱ ${pickPlatforms(ids).filter((p) => p.payMinSec).map((p) => p.name.split(" ")[0]).join(" and ")} only ${pickPlatforms(ids).filter((p) => p.payMinSec).length > 1 ? "pay" : "pays"} for videos over 1 minute, so those are made longer than your ${last.lengthSec} seconds. Pick <b>Auto</b> to let every platform use its own best length.</p>`}
       ${china && html`<p class="small" style="margin:0">🏷 Chinese platforms require AI content to be labelled, so an <b>AI生成</b> mark is added to the ${pickPlatforms(ids).filter((p) => p.region === "china").map((p) => p.name.split(" ")[0]).join(", ")} video${n > 1 || pickPlatforms(ids).filter((p) => p.region === "china").length > 1 ? "s" : ""}.
         ${(last.language || "English") !== "Chinese" && html`<button class="btn small" style="margin-left:6px" onClick=${() => setLast({ ...last, language: "Chinese" })}>Make them in Chinese</button>`}</p>`}
       ${!china && html`<label class="small row" style="gap:8px;cursor:pointer"><input type="checkbox" checked=${!!last.aiLabel} onChange=${(e) => setLast({ ...last, aiLabel: e.target.checked })} /> Add a small “AI-generated” mark on the video</label>`}
-      <p class="small dim" style="margin:0">Each finished video gets ready-to-paste post text per platform and a posting checklist. Earning also needs things a video can't change (followers, views, your country), so no app can promise approval. Rules checked ${RULES_CHECKED}.</p>
+      <p class="small dim" style="margin:0">Each finished video gets ready-to-paste post text per platform and a posting checklist (including where to switch on the platform's AI label). Earning also needs things a video can't change (followers, views, your country), so no app can promise approval. Rules checked ${RULES_CHECKED}.</p>
     </div>`}
   </div>`;
 }
@@ -503,9 +600,8 @@ const ROLES = [
     ],
   },
   {
-    id: "visuals", icon: "👁", title: "Visuals", what: "Makes the picture (or AI video clip) for each scene.",
+    id: "visuals", icon: "👁", title: "Visuals", what: "Makes the picture for each scene.",
     options: [
-      { id: "sora", label: "Sora AI video", note: "Realistic moving AI clips (OpenAI). The priciest option, only used when picked.", key: "OPENAI_API_KEY", optIn: true },
       { id: "openai-image", label: "OpenAI images", note: "AI pictures, about $0.10 each.", key: "OPENAI_API_KEY" },
       { id: "gemini-image", label: "Gemini images (Nano Banana)", note: "AI pictures, about $0.04 each. Needs billing on in Google AI Studio.", key: "GEMINI_API_KEY" },
       { id: "pexels", label: "Pexels photos", note: "Free stock photos.", key: "PEXELS_API_KEY" },
@@ -605,7 +701,6 @@ function ConnectPage() {
         <div style="display:grid;gap:8px;margin-top:10px">${states.map(({ o, st }) => html`<${RoleOption} o=${o} st=${st} on=${o.id === sel} onPick=${() => choose(role.id, o.id)} result=${o.key && results[o.key]} onTest=${() => test(o.key)} />`)}</div>
         ${role.models && selected && (selected.o.id === "claude-account" || selected.o.id === "anthropic") && html`<div style="margin-top:12px"><label class="lbl small">Claude model</label>
           <div class="chips">${CLAUDE_MODELS.map(([m, label, hint]) => html`<button class=${"chip" + ((models[role.id] || "claude-sonnet-5-5") === m ? " on" : "")} title=${hint} onClick=${() => setModel(role.id, m)}>${label} <span class="small" style="opacity:.7">${hint}</span></button>`)}</div></div>`}
-        ${selected?.o.id === "sora" && html`<${SoraOptions} />`}
         ${role.id === "writer" && selected?.o.id === "gemini" && html`<${GeminiOptions} />`}
       </div>`;
     })}</div>
@@ -626,25 +721,6 @@ function GeminiOptions() {
   return html`<div style="margin-top:12px"><label class="lbl small">Gemini model for scripts</label><div class="chips">
     <button class=${"chip" + (o.writer !== "pro" ? " on" : "")} onClick=${() => set({ writer: "flash" })}>Flash <span class="small" style="opacity:.7">fast, cheap · ${m.flash}</span></button>
     <button class=${"chip" + (o.writer === "pro" ? " on" : "")} onClick=${() => set({ writer: "pro" })}>Pro <span class="small" style="opacity:.7">smarter, slower · ${m.pro}</span></button></div></div>`;
-}
-
-/** Sora settings: model, which scenes get video, and what it roughly costs. */
-function SoraOptions() {
-  const [o, setO] = useState(soraSettings);
-  const set = (patch) => {
-    const next = { ...o, ...patch };
-    setO(next);
-    saveSetting("cf-sora", next);
-  };
-  const per = soraPrice(o.model);
-  const est = (sec, scenes) => (o.mode === "hook" ? soraClipSec(sec / scenes) : scenes * soraClipSec(sec / scenes)) * per;
-  return html`<div style="margin-top:12px;display:grid;gap:10px">
-    <div><label class="lbl small">Sora model</label><div class="chips">${SORA_MODELS.map(([m, label, , hint]) => html`<button class=${"chip" + (o.model === m ? " on" : "")} onClick=${() => set({ model: m })}>${label} <span class="small" style="opacity:.7">${hint}</span></button>`)}</div></div>
-    <div><label class="lbl small">Which scenes get AI video?</label><div class="chips">
-      <button class=${"chip" + (o.mode !== "hook" ? " on" : "")} onClick=${() => set({ mode: "all" })}>Every scene</button>
-      <button class=${"chip" + (o.mode === "hook" ? " on" : "")} onClick=${() => set({ mode: "hook" })}>Just the first (the hook) <span class="small" style="opacity:.7">rest are pictures, much cheaper</span></button></div></div>
-    <p class="small dim" style="margin:0">Roughly <b>$${est(30, 6).toFixed(2)}</b> for a 30-second video, <b>$${est(70, 10).toFixed(2)}</b> for 70 seconds (Sora bills per second of clip, in 4, 8 or 12-second clips). Each clip takes about 1 to 5 minutes. Sora refuses real people and famous characters; if a scene is refused, that scene uses a picture instead. Needs an OpenAI account with Sora access. Only works in the downloaded-file version, not inside Claude.</p>
-  </div>`;
 }
 
 function RoleOption({ o, st, on, onPick, result }) {

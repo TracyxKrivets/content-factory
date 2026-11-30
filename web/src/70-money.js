@@ -13,7 +13,7 @@ const SERVICES = [
     adminUrl: "https://console.anthropic.com/settings/admin-keys",
   },
   {
-    id: "openai", name: "OpenAI (scripts, voice, images, Sora)", icon: "🤖", key: "OPENAI_API_KEY", admin: "OPENAI_ADMIN_KEY",
+    id: "openai", name: "OpenAI (scripts, voice, images)", icon: "🤖", key: "OPENAI_API_KEY", admin: "OPENAI_ADMIN_KEY",
     how: "Prepaid credits. Add credits or auto-recharge; set a monthly budget and alerts under Limits.",
     billing: "https://platform.openai.com/settings/organization/billing/overview", plans: "https://platform.openai.com/settings/organization/limits",
     adminUrl: "https://platform.openai.com/settings/organization/admin-keys",
@@ -31,7 +31,7 @@ const SERVICES = [
   { id: "pexels", name: "Pexels (stock photos)", icon: "📷", key: "PEXELS_API_KEY", how: "Free. Nothing to pay." },
 ];
 const SERVICE_OF = {
-  anthropic: "anthropic", openai: "openai", "openai-tts": "openai", "openai-image": "openai", "openai-whisper": "openai", sora: "openai",
+  anthropic: "anthropic", openai: "openai", "openai-tts": "openai", "openai-image": "openai", "openai-whisper": "openai", sora: "openai", // sora: old spending records
   gemini: "gemini", "gemini-tts": "gemini", "gemini-image": "gemini", elevenlabs: "elevenlabs", pexels: "pexels",
 };
 /** Free providers never count against the budget (Claude account = your Claude plan, no per-use cost). */
@@ -78,10 +78,7 @@ function estimateVideoCost(lengthSec = 30) {
   if (llm && isPaid(llm)) c += llm.id === "anthropic" ? (/opus/.test(modelChoice("writer")) ? 0.12 : /haiku/.test(modelChoice("writer")) ? 0.015 : 0.05) : llm.id === "gemini" ? 0.02 : 0.03;
   if (voice && isPaid(voice)) c += voice.id === "elevenlabs" ? chars * PRICE.elevenlabsPerChar : voice.id === "openai-tts" ? chars * PRICE.openaiTtsPerChar : 0.003;
   const imgCost = (p, n) => (!p || !isPaid(p) ? 0 : p.id === "openai-image" ? n * PRICE.openaiImage : p.id === "gemini-image" ? n * 0.045 : 0);
-  if (img?.id === "sora") {
-    const s = soraSettings(), per = soraPrice(s.model), each = soraClipSec(lengthSec / scenes);
-    c += s.mode === "hook" ? each * per + imgCost(head("image", ["sora"]), scenes - 1) : scenes * each * per;
-  } else c += imgCost(img, scenes);
+  c += imgCost(img, scenes);
   if (cap?.id === "openai-whisper") c += (lengthSec / 60) * PRICE.whisperPerMinute;
   return c;
 }

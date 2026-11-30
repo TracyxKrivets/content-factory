@@ -233,7 +233,7 @@ function drawAiLabel(g, text) {
   g.restore();
 }
 
-// ---- video clips (Sora): load into a <video>, then seek frame by frame while encoding
+// ---- video clips (AI video services): load into a <video>, then seek frame by frame while encoding
 async function loadClip(blob) {
   const v = document.createElement("video");
   v.muted = true;

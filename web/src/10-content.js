@@ -167,15 +167,28 @@ function refsText(refs) {
   return `${linked}${refs.note ? `What the user wants to copy: ${refs.note.slice(0, 300)}\n` : ""}${research}`.trim();
 }
 
-function ideasPrompt(request, format, count, language = "English", refs) {
+/** The user's own saved format rules and series outline, for every prompt that writes or plans. */
+function seriesText(o = {}) {
+  const parts = [];
+  if (o.formatNote) parts.push(`Format rules from the user (follow them every time):\n${o.formatNote.slice(0, 1500)}`);
+  if (o.outline) parts.push(`Series outline from the user (stay consistent with it: characters, places, rules, timeline, tone):\n${o.outline.slice(0, 3000)}`);
+  return parts.join("\n");
+}
+
+function ideasPrompt(request, format, count, language = "English", refs, extra = {}) {
+  const done = extra.done || [];
+  const series = extra.outline
+    ? `This is a series. Plan the NEXT ${count} episodes in story order, following the outline. Put the episode number in each title (e.g. "Ep ${done.length + 1}: ..."), and make each angle say exactly what happens in that episode and how it ends (a cliffhanger unless it is the finale).${done.length ? `\nEpisodes already made (carry on after the last one, never repeat them):\n${done.map((t, i) => `${i + 1}. ${t}`).join("\n")}` : "\nStart from episode 1."}`
+    : `Give ${count} distinct video ideas. Each needs a different angle (place, object, rule, character, time).`;
   return {
     system: "You plan short-form video series. Reply with JSON only.",
     prompt: `Request: ${request.slice(0, 400)}
 Format: ${format.name}: ${format.description}
+${seriesText(extra)}
 ${refsText(refs)}
-Give ${count} distinct video ideas. Each needs a different angle (place, object, rule, character, time). Write the titles and angles in ${language}.
+${series} Write the titles and angles in ${language}.
 JSON: {"ideas":[{"title":"max 8 words","angle":"one sentence"}]}`,
-    maxTokens: 120 + count * 60,
+    maxTokens: 120 + count * (extra.outline ? 90 : 60),
   };
 }
 
@@ -199,6 +212,7 @@ function scriptPrompt(o) {
     system: scriptSystem(o.format, o.language),
     prompt: `Idea: ${o.idea}
 Series: ${o.request.slice(0, 300)}
+${seriesText(o)}
 ${refsText(o.refs)}
 ${scriptSpec(o.format, o.lengthSec, o.language, o.platforms)}`,
     maxTokens: 900 + (o.platforms?.length || 0) * 120,
@@ -212,6 +226,7 @@ function rewritePrompt(o) {
 Draft:
 ${o.script.lines.map((l, i) => `${i + 1}. ${l}`).join("\n")}
 Issues: ${o.issues.join("; ")}
+${seriesText(o)}
 ${scriptSpec(o.format, o.lengthSec, o.language, o.platforms)}`,
     maxTokens: 900 + (o.platforms?.length || 0) * 120,
   };
@@ -450,12 +465,13 @@ function keywords(text, style) {
 // ---------------------------------------------------------------- style from a free-text content type
 const CAPTION_OPTIONS = ["bold-yellow", "clean-white", "red-highlight", "glitch"];
 const MUSIC_OPTIONS = ["chill-pad", "upbeat-pulse", "tense-pulse", "dark-drone", "eerie-tone", "none"];
-function designPrompt(contentType, request, refs, platforms = []) {
+function designPrompt(contentType, request, refs, platforms = [], extra = {}) {
   const ps = pickPlatforms(platforms);
   return {
     system: `You design the style for a series of short-form videos (${ps.length ? ps.map((p) => p.name).join(", ") : "TikTok, Reels, Shorts"}). Reply with JSON only.`,
     prompt: `Content type: ${contentType || "(not given: work it out from the request)"}
 Request: ${request.slice(0, 300)}
+${seriesText(extra)}
 ${refsText(refs)}
 ${ps.length ? "The style must be original and advertiser-friendly so it can earn on these platforms (no copied characters or brands)." : ""}
 Design a style that fits. captionStyle is one of: ${CAPTION_OPTIONS.join(", ")}. musicStyle is one of: ${MUSIC_OPTIONS.join(", ")}. lengthSec between 20 and 60.

@@ -13,8 +13,9 @@ const URL = APP;
   await p.fill("textarea >> nth=0", "Make 2 fast facts about the ocean");
   await p.click("button.chip:text-is('1')");
   await p.click("button.chip:has-text('30 sec')");
+  await p.click("summary:has-text('More platforms')");
   for (const n of ["TikTok", "YouTube Shorts", "Bilibili"]) await p.click(`button.chip:has-text('${n}')`);
-  for (const t of await p.$$eval(".card p.small", (els) => els.map((e) => e.textContent.trim()).filter((t) => /per platform|only pay|One video/.test(t)))) console.log("UI:", t);
+  for (const t of await p.$$eval(".card p.small", (els) => els.map((e) => e.textContent.trim()).filter((t) => /per platform|only pay|made once/.test(t)))) console.log("UI:", t);
   console.log("summary:", await p.textContent("p.dim.small >> text=per platform"));
   await p.click("text=GENERATE VIDEOS");
   for (let i = 0; i < 300; i++) {

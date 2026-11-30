@@ -21,7 +21,7 @@ Keep that flow working, and keep it inside the app (no claude.ai links).
   and never bring back per-service key input boxes: all keys go in the one "Paste any API key" box,
   which sorts them by itself.
 - Never throw a pasted key away. Unsupported ones are kept as "kept for later".
-- Keep the app genre-neutral. Content type is free text, with no hard-coded formats.
+- Keep the app genre-neutral. Content type is free text, with no hard-coded formats. Formats and series outlines are ones Tracy saves himself (`cf-formats`, `cf-series`, synced).
 
 ## Where things are
 
@@ -31,7 +31,7 @@ Keep that flow working, and keep it inside the app (no claude.ai links).
 | `web/src/00-core.js` | storage (IndexedDB), keys, key detection, errors, settings |
 | `web/src/10-content.js` | prompts, languages, offline practice writer |
 | `web/src/15-platforms.js` | platform monetization rules (TikTok, Douyin…) |
-| `web/src/20-providers.js` | AI services (Anthropic, OpenAI, Gemini, ElevenLabs, Pexels, Sora…) |
+| `web/src/20-providers.js` | AI services (Anthropic, OpenAI, Gemini, ElevenLabs, Pexels…) |
 | `web/src/22-custom-ai.js` | added OpenAI-compatible services (Grok, DeepSeek, Mistral…) |
 | `web/src/30-render.js` | video rendering (canvas → WebCodecs → MP4) |
 | `web/src/40-pipeline.js` | the step pipeline, queue, retries |

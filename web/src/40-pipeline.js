@@ -104,7 +104,7 @@ const blobKey = (v, name) => `${v.id}:${name}:${Date.now().toString(36)}`;
 const STEP_FNS = {
   async script(ctx) {
     const { project: P, video: V } = ctx;
-    const p = scriptPrompt({ idea: V.idea, request: P.request, format: P.format, lengthSec: P.lengthSec, language: P.language, refs: P.refs, platforms: P.platforms || [] });
+    const p = scriptPrompt({ idea: V.idea, request: P.request, format: P.format, lengthSec: P.lengthSec, language: P.language, refs: P.refs, platforms: P.platforms || [], outline: P.outline, formatNote: P.formatNote });
     const r = await llm(ctx, "script", "quality", p, { idea: V.idea, angle: V.angle, request: P.request, format: P.format, lengthSec: P.lengthSec, platforms: P.platforms });
     return { output: normalizeScript(r.json, P.platforms || []), provider: r.provider, cost: r.cost };
   },
@@ -121,7 +121,7 @@ const STEP_FNS = {
     const weak = ["hook", "pacing", "escalation", "ending", "rules"].filter((k) => Number(sc[k]) > 0 && Number(sc[k]) < 7);
     if (!local.length && sc.pass !== false && !weak.length) return { output: { scores: sc, issues: [] }, provider: chk.provider, cost: chk.cost };
     const issues = [...local, ...ai].slice(0, 6);
-    const rw = await llm(ctx, "rewrite", "quality", rewritePrompt({ script: s, issues, format: P.format, lengthSec: P.lengthSec, language: P.language, refs: P.refs, platforms: P.platforms || [] }), {
+    const rw = await llm(ctx, "rewrite", "quality", rewritePrompt({ script: s, issues, format: P.format, lengthSec: P.lengthSec, language: P.language, refs: P.refs, platforms: P.platforms || [], outline: P.outline, formatNote: P.formatNote }), {
       idea: V.idea + " (v2)", angle: V.angle, request: P.request, format: P.format, lengthSec: P.lengthSec, platforms: P.platforms,
     });
     await ctx.patchStep("script", { output: keepPosts(normalizeScript(rw.json, P.platforms || []), s) });
@@ -141,7 +141,7 @@ const STEP_FNS = {
       const need = Math.ceil(min + 4 - r.output.duration);
       const issues = [`The narration runs ${r.output.duration.toFixed(0)}s but must run over ${min + 3}s to earn money on ${pickPlatforms(P.platforms).filter((p) => p.payMinSec).map((p) => p.name).join(" and ")}. Add about ${need} seconds of NEW content (more detail, another beat, a stronger ending), not filler or repetition.`];
       const rw = await llm({ ...ctx, state: { ...ctx.state, seed: (ctx.state.seed || 0) + 10 + round } }, "rewrite", "quality",
-        rewritePrompt({ script: s, issues, format: P.format, lengthSec: Math.max(P.lengthSec, min + 9), language: P.language, refs: P.refs, platforms: P.platforms || [] }),
+        rewritePrompt({ script: s, issues, format: P.format, lengthSec: Math.max(P.lengthSec, min + 9), language: P.language, refs: P.refs, platforms: P.platforms || [], outline: P.outline, formatNote: P.formatNote }),
         { idea: ctx.video.idea + " (longer " + round + ")", angle: ctx.video.angle, request: P.request, format: P.format, lengthSec: Math.max(P.lengthSec, min + 9), platforms: P.platforms },
       );
       const next = keepPosts(normalizeScript(rw.json, P.platforms || []), s);
@@ -186,12 +186,9 @@ const STEP_FNS = {
     const done = [...(ctx.state.output?.partial || [])];
     let cost = 0;
     const durs = sceneDurations(scenes, ctx.video.steps.voice.output.duration);
-    const sora = soraSettings();
     for (let i = done.length; i < scenes.length; i++) {
       const s = scenes[i];
-      // Sora "first scene only": the rest come from the next visuals option
-      const sctx = sora.mode === "hook" && i > 0 ? { ...ctx, state: { ...ctx.state, avoid: [...(ctx.state.avoid || []), "sora"] } } : ctx;
-      const { result, provider } = await withProviders("image", sctx, (p) =>
+      const { result, provider } = await withProviders("image", ctx, (p) =>
         p.generate({ prompt: s.visual, search: s.search, text: s.text, format: ctx.project.format, avoid: done.map((d) => d.sourceId).filter(Boolean), seconds: durs[i] }),
       );
       const key = blobKey(ctx.video, "scene" + i);
@@ -254,7 +251,7 @@ const STEP_FNS = {
     const failed = checks.filter((c) => !c.ok);
     if (failed.length) throw new ProviderError("quality_failed", "Final check failed: " + failed.map((f) => f.name).join(", "));
     const seconds = p && isFinite(p.duration) ? p.duration : speech + 0.8;
-    const platforms = platformReport(ctx.project.platforms || [], { seconds, aiLabel: !!aiLabelText(ctx.project), sora: (st.visuals.output.clips || 0) > 0 });
+    const platforms = platformReport(ctx.project.platforms || [], { seconds, aiLabel: !!aiLabelText(ctx.project), clips: (st.visuals.output.clips || 0) > 0 });
     return { output: { checks, platforms, seconds } };
   },
 };
@@ -327,7 +324,7 @@ async function runVideo(id) {
           continue;
         }
         video = await setStep(id, step, { status: res.skipped ? "skipped" : "done", output: res.output, provider: res.provider, error: undefined });
-        if (step === "script") video = await update("videos", id, { title: res.output.title });
+        if (step === "script") video = await update("videos", id, (v) => ({ title: keepEpisode(v.title, res.output.title) }));
         await addCost(project.id, res.cost, res.provider);
         await resolveErrors((e) => e.videoId === id && e.step === step);
       } catch (e) {
@@ -383,9 +380,11 @@ function videoProject(p, v) {
   const plats = v.platform ? [v.platform] : p.platforms || [];
   const min = payMinSec(plats);
   const base = p.lengthSec || p.format?.lengthSec || 30;
+  // one platform: that platform's own length (Auto = its best length for earning)
+  const len = plats.length === 1 ? platformLength(plats[0], { userSec: p.lengthAuto ? 0 : base, styleSec: p.format?.lengthSec || base }) : min ? Math.max(base, min + 9) : base;
   return {
     ...p, platforms: plats, minSec: min,
-    lengthSec: min ? Math.max(base, min + 9) : base,
+    lengthSec: len,
     aiLabel: (p.aiLabelUser ?? p.aiLabel) || hasChina(plats),
   };
 }
@@ -396,7 +395,21 @@ function aiLabelText(p) {
   return /Chinese/.test(p.language || "") ? "AI生成" : hasChina(p.platforms) ? "AI生成 · AI-generated" : "AI-generated";
 }
 
-async function createProject({ request, contentType, count, lengthSec, language, refs, platforms, aiLabel }) {
+/** Series videos keep their episode number ("Ep 3: …") when the script brings its own title. */
+function keepEpisode(oldTitle, newTitle) {
+  const m = String(oldTitle || "").match(/^\s*((?:ep|episode)\.?\s*\d+)/i);
+  if (!m || !newTitle || /^\s*(?:ep|episode)\.?\s*\d+/i.test(newTitle)) return newTitle || oldTitle;
+  return `${m[1]}: ${newTitle}`.slice(0, 80);
+}
+
+/** Episodes already made for the same saved series (oldest first), so the next batch carries on from them. */
+async function seriesEpisodes(p) {
+  if (!p.seriesName) return [];
+  const earlier = (await db.all("projects")).filter((x) => x.id !== p.id && !x.deletedAt && x.seriesName === p.seriesName && x.createdAt <= p.createdAt).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  return earlier.flatMap((x) => (x.ideas?.length ? x.ideas.map((i) => i.title) : [x.title])).filter(Boolean).slice(-40);
+}
+
+async function createProject({ request, contentType, count, lengthSec, language, refs, platforms, aiLabel, formatNote, series }) {
   request = request.trim().slice(0, 2000);
   if (!request) throw new Error("Type what you want to make first ✍️");
   contentType = (contentType || "").trim().slice(0, 200);
@@ -405,6 +418,7 @@ async function createProject({ request, contentType, count, lengthSec, language,
     id: uid(), title: request.replace(/^(please\s+)?(make|create|generate)\s+(me\s+)?/i, "").slice(0, 70), request, contentType,
     format: fallbackStyle(contentType, request), styleReady: false, count: n, lengthSec: lengthSec || null, language: language || "English",
     platforms: (platforms || []).filter(platformById), aiLabelUser: !!aiLabel, lengthAuto: !lengthSec,
+    formatNote: String(formatNote || "").trim().slice(0, 2000), seriesName: series?.outline?.trim() ? String(series.name || "").trim().slice(0, 80) : "", outline: String(series?.outline || "").trim().slice(0, 4000),
     refs: refs && (refs.links?.length || refs.note || refs.files?.length) ? { links: refs.links || [], note: refs.note || "", files: refs.files || [], info: null } : null,
     status: "planning", ideas: [], avoid: [], cost: 0, deletedAt: null, createdAt: now(), updatedAt: now(),
   };
@@ -428,10 +442,10 @@ async function planProject(projectId) {
     const prov = chain("llm", p.avoid || []).find((x) => !x.offline);
     if (prov) {
       try {
-        const key = "style:" + (await hash(p.contentType, p.contentType ? "" : p.request, refsText(p.refs), (p.platforms || []).join()));
+        const key = "style:" + (await hash(p.contentType, p.contentType ? "" : p.request, refsText(p.refs), (p.platforms || []).join(), p.formatNote || "", p.seriesName || ""));
         let j = await kv.get(key);
         if (!j) {
-          const r = await prov.complete({ task: "style", tier: "cheap", ...designPrompt(p.contentType, p.request, p.refs, p.platforms || []), input: {} });
+          const r = await prov.complete({ task: "style", tier: "cheap", ...designPrompt(p.contentType, p.request, p.refs, p.platforms || [], { formatNote: p.formatNote, outline: p.outline }), input: {} });
           j = parseJson(r.text);
           await kv.set(key, j);
           await addCost(projectId, r.cost, prov.id);
@@ -443,7 +457,7 @@ async function planProject(projectId) {
     }
     p = await update("projects", projectId, (x) => ({ format: style, styleReady: true, lengthSec: x.lengthSec || style.lengthSec }));
   }
-  if (p.count === 1) {
+  if (p.count === 1 && !p.outline) {
     if (!(await db.byIndex("videos", "projectId", projectId)).length) await createVideos(p, [{ title: p.title, angle: p.request }]);
   } else await planIdeas(projectId);
 }
@@ -452,7 +466,7 @@ async function planIdeas(projectId) {
   const p = await db.get("projects", projectId);
   if (!p || (await db.byIndex("videos", "projectId", projectId)).length) return;
   let ideas = [];
-  const pr = ideasPrompt(p.request, p.format, p.count, p.language, p.refs);
+  const pr = ideasPrompt(p.request, p.format, p.count, p.language, p.refs, { outline: p.outline, formatNote: p.formatNote, done: await seriesEpisodes(p) });
   let lastErr;
   for (const prov of chain("llm", p.avoid || [])) {
     try {

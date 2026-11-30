@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------- platforms + monetization rules
-// Rules as researched in Nov 2026. Platforms change these often; the app shows "check" notes
+// Rules as researched in Nov 2026 (YouTube re-checked Dec 2026). Platforms change these often; the app shows "check" notes
 // and never promises approval (most programs also need follower/view counts a video can't change).
-const RULES_CHECKED = "Nov 2026";
+const RULES_CHECKED = "Dec 2026";
 const CHINA_BASE = [
   "AI-generated content must be labelled (China's AI labelling rules, in force since 1 Sep 2025): a visible 'AI生成' mark on the video plus the platform's AI declaration when posting",
   "No political, military or sensitive historical topics; no vulgar, violent or superstitious content",
@@ -10,7 +10,7 @@ const CHINA_BASE = [
 ];
 const PLATFORMS = [
   {
-    id: "tiktok", name: "TikTok", emoji: "🎵", region: "global", payMinSec: 61, maxSec: 600, tags: [3, 5], titleMax: 0,
+    id: "tiktok", name: "TikTok", emoji: "🎵", region: "global", main: true, autoSec: [70, 90], payMinSec: 61, maxSec: 600, tags: [3, 5], titleMax: 0,
     program: "Creator Rewards Program",
     needs: "18+, 10,000 followers, 100,000 views in the last 30 days, a personal account in an eligible country. Each video must be over 1 minute and reach 1,000 For You views.",
     rules: [
@@ -23,9 +23,9 @@ const PLATFORMS = [
     safe: { right: 150, bottom: 430 },
   },
   {
-    id: "youtube", name: "YouTube Shorts", emoji: "▶️", region: "global", payMinSec: 0, maxSec: 180, tags: [3, 3], titleMax: 100,
+    id: "youtube", name: "YouTube Shorts", emoji: "▶️", region: "global", main: true, autoSec: [30, 60], payMinSec: 0, maxSec: 180, tags: [3, 3], titleMax: 100,
     program: "YouTube Partner Program (Shorts ad revenue)",
-    needs: "1,000 subscribers + 10 million Shorts views in 90 days (or 4,000 watch hours). Fan-funding tier from 500 subscribers + 3 uploads in 90 days.",
+    needs: "1,000 subscribers + 10 million Shorts views in 90 days (or 4,000 watch hours). From 1 Feb 2027 new channels need 20 million Shorts views (or 8,000 hours), and Shorts only pay in months with 10 million+ views over the last 90 days. Fan-funding tier from 500 subscribers + 3 uploads in 90 days.",
     rules: [
       "'Inauthentic content' policy: no mass-produced, repetitive or template videos; every video needs real variety and value",
       "AI script + AI voice over stock pictures with nothing original is the top rejection reason; add a real angle, opinion or story",
@@ -36,7 +36,7 @@ const PLATFORMS = [
     safe: { right: 140, bottom: 400 },
   },
   {
-    id: "instagram", name: "Instagram Reels", emoji: "📸", region: "global", payMinSec: 0, maxSec: 180, tags: [3, 5], titleMax: 0,
+    id: "instagram", name: "Instagram Reels", emoji: "📸", region: "global", autoSec: [15, 60], payMinSec: 0, maxSec: 180, tags: [3, 5], titleMax: 0,
     program: "Reels bonuses (invite only) + brand deals",
     needs: "Professional (Creator/Business) account, 18+, eligible country, Partner Monetization Policies. Per-view bonuses are invite-only.",
     rules: [
@@ -48,7 +48,7 @@ const PLATFORMS = [
     safe: { right: 130, bottom: 380 },
   },
   {
-    id: "facebook", name: "Facebook Reels", emoji: "📘", region: "global", payMinSec: 0, maxSec: 180, tags: [2, 4], titleMax: 0,
+    id: "facebook", name: "Facebook Reels", emoji: "📘", region: "global", autoSec: [30, 90], payMinSec: 0, maxSec: 180, tags: [2, 4], titleMax: 0,
     program: "Facebook Content Monetization",
     needs: "Professional mode on, Partner Monetization Policies, eligible country. Your eligibility checklist is in the Professional dashboard.",
     rules: [
@@ -60,7 +60,7 @@ const PLATFORMS = [
     safe: { right: 130, bottom: 420 },
   },
   {
-    id: "snapchat", name: "Snapchat Spotlight", emoji: "👻", region: "global", payMinSec: 60, maxSec: 300, tags: [1, 3], titleMax: 0,
+    id: "snapchat", name: "Snapchat Spotlight", emoji: "👻", region: "global", main: true, autoSec: [70, 90], payMinSec: 60, maxSec: 300, tags: [1, 3], titleMax: 0,
     program: "Snapchat Unified Monetization Program",
     needs: "Snap Star status, 50,000 followers, 25+ posts a month, and 100 hours of Spotlight view time in 28 days. Videos must be at least 1 minute to share revenue.",
     rules: ["Spotlight videos must be at least 1 minute to earn", "Original content; no watermarks from other apps", "Post often: 25+ times a month is a requirement"],
@@ -120,6 +120,20 @@ const hasChina = (ids) => pickPlatforms(ids).some((p) => p.region === "china");
 const payMinSec = (ids) => Math.max(0, ...pickPlatforms(ids).map((p) => p.payMinSec || 0));
 /** Length to aim for when the user picked "Auto": clear the pay minimum with room to spare. */
 const platformAutoLength = (ids, styleLen) => (payMinSec(ids) ? Math.max(styleLen || 0, payMinSec(ids) + 9) : styleLen);
+/**
+ * Length of the video made for one platform. A length the user picked is kept (raised to the pay minimum
+ * when it's too short); "Auto" uses that platform's own best length for earning: over a minute where only
+ * 1 min+ videos pay (TikTok, Snapchat), short and tight where views pay (Shorts).
+ */
+function platformLength(id, { userSec, styleSec }) {
+  const p = platformById(id);
+  const min = p?.payMinSec ? p.payMinSec + 9 : 0;
+  if (userSec) return Math.max(userSec, min);
+  const base = styleSec || 40;
+  return Math.max(p?.autoSec ? clamp(base, p.autoSec[0], p.autoSec[1]) : base, min);
+}
+/** "70–90 sec" style label for a platform's Auto length (the exact length depends on the content). */
+const autoLengthLabel = (p) => (p.autoSec ? `${p.autoSec[0]}–${p.autoSec[1]} sec` : p.payMinSec ? `${p.payMinSec + 9}+ sec` : "Auto");
 /** Keep captions clear of the like/comment buttons on every chosen platform. */
 function safeZone(ids) {
   const ps = pickPlatforms(ids);
@@ -164,7 +178,7 @@ function normalizePosts(ids, j, base) {
 const postText = (post) => [post.title, post.caption, post.hashtags.join(" ")].filter(Boolean).join("\n\n");
 
 /** Per-platform readiness for a finished video. Warnings don't stop the video; they explain. */
-function platformReport(ids, { seconds, aiLabel, sora }) {
+function platformReport(ids, { seconds, aiLabel, clips }) {
   const rep = {};
   for (const p of pickPlatforms(ids)) {
     const notes = [];
@@ -181,7 +195,7 @@ function platformReport(ids, { seconds, aiLabel, sora }) {
       ok = false;
       notes.push("Missing the visible AI生成 label Chinese platforms require");
     }
-    notes.push(p.ai + (sora ? " (needed: this video has realistic AI clips)" : ""));
+    notes.push(p.ai + (clips ? " (needed: this video has realistic AI clips)" : ""));
     rep[p.id] = { ok, notes };
   }
   return rep;
