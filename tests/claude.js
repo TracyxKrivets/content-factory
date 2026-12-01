@@ -29,12 +29,11 @@ const MOCK = () => {
 };
 (async () => {
   const b = await chromium.launch();
-  // ---- 1. file mode, no keys, typed content type
+  // ---- 1. file mode, no keys
   const p0 = await b.newPage(); p0.on("pageerror", (e) => console.log("PAGEERROR", e.message));
   await p0.goto(URL); await p0.waitForSelector("text=GENERATE VIDEOS");
   console.log("1. nav:", (await p0.locator("nav").innerText()).replace(/\s+/g, " "));
-  await p0.fill("textarea.big", "Make 1 short about waking up early");
-  await p0.fill("input[placeholder*='scary stories']", "gym motivation");
+  await p0.fill("textarea.big", "Make 1 gym motivation short about waking up early");
   await p0.click("text=GENERATE VIDEOS");
   await p0.waitForSelector("text=All done", { timeout: 200000 });
   console.log("   file mode style:", await p0.locator(".badge").first().innerText());
@@ -51,8 +50,7 @@ const MOCK = () => {
   console.log("   writer selected:", await writerCard.locator(".roleopt.on b").innerText(), "| writer options shown:", (await writerCard.locator(".roleopt b").allInnerTexts()).join(", "));
   await writerCard.locator("button.chip:has-text('Opus 5.5')").click();
   await p.click("text=DONE: MAKE VIDEOS");
-  await p.fill("textarea.big", "Make 2 shorts about waking up early");
-  await p.fill("input[placeholder*='scary stories']", "gym motivation");
+  await p.fill("textarea.big", "Make 2 gym motivation shorts about waking up early");
   await p.click("text=GENERATE VIDEOS");
   await p.waitForSelector("text=All done", { timeout: 200000 });
   console.log("   style:", await p.locator(".badge").first().innerText(), "| practice badge on cards (want 0):", await p.locator("text=Practice quality").count());

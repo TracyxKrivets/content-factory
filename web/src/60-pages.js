@@ -18,7 +18,6 @@ function HomePage() {
   const [type, setType] = useState(() => loadLS("cf-type", ""));
   const [refs, setRefs] = useState(() => loadLS("cf-refs", {}));
   const [busy, setBusy] = useState(false);
-  const recentTypes = loadLS("cf-types", []);
   const recent = useData(async () => (await db.all("projects")).filter((p) => !p.deletedAt).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 3));
   useEffect(() => LS.setItem("cf-draft", JSON.stringify(text)), [text]);
   useEffect(() => LS.setItem("cf-last", JSON.stringify(last)), [last]);
@@ -41,10 +40,10 @@ function HomePage() {
         return;
       }
       const fmt = findFormat(type);
+      const contentType = fmt?.name || "";
       const series = mySeries().find((x) => x.id === last.seriesId);
-      const p = await createProject({ request: text, contentType: type, count: last.count, lengthSec: last.lengthSec, language: last.language, refs: { links, note: (refs.note || "").trim(), files: studied }, platforms: last.platforms || [], aiLabel: last.aiLabel, formatNote: fmt?.how, series });
+      const p = await createProject({ request: text, contentType, count: last.count, lengthSec: last.lengthSec, language: last.language, refs: { links, note: (refs.note || "").trim(), files: studied }, platforms: last.platforms || [], aiLabel: last.aiLabel, formatNote: fmt?.how, series });
       LS.removeItem("cf-draft");
-      if (type.trim()) LS.setItem("cf-types", JSON.stringify([type.trim(), ...recentTypes.filter((t) => t !== type.trim())].slice(0, 6)));
       go("project-" + p.id);
     } catch (e) {
       toast(e.message, true);
@@ -58,7 +57,7 @@ function HomePage() {
       onKeyDown=${(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && generate()} autofocus />
     ${!text && html`<div class="chips" style="margin-top:10px">${EXAMPLES.map((ex) => html`<button class="chip" style="font-size:14px" onClick=${() => setText(ex)}>💡 ${ex.replace(/^Make /, "").slice(0, 48)}…</button>`)}</div>`}
 
-    <${FormatBox} type=${type} setType=${setType} recentTypes=${recentTypes} onEnter=${generate} />
+    <${FormatBox} type=${type} setType=${setType} />
     <${SeriesBox} seriesId=${last.seriesId} setSeriesId=${(id) => setLast({ ...last, seriesId: id || undefined })} />
 
     <div class="opts">
@@ -99,7 +98,7 @@ function HomePage() {
     <div class="gen-bar">
       <button class="btn primary huge" onClick=${generate} disabled=${busy}>${busy ? html`<span class="spin">◐</span>` : "GENERATE VIDEOS"}</button>
       <${CostLine} count=${count} lengths=${(last.platforms?.length ? last.platforms : [null]).map((id) => (id ? platformLength(id, { userSec: last.lengthSec, styleSec: 45 }) : last.lengthSec || 30))} />
-      <p class="dim small" style="text-align:center;margin-top:10px">${last.platforms?.length ? `${count * last.platforms.length} video${count * last.platforms.length > 1 ? "s" : ""} (${count} per platform)` : `${count} video${count > 1 ? "s" : ""}`}${type.trim() ? ` · ${type.trim().slice(0, 40)}` : ""}${mySeries().find((x) => x.id === last.seriesId) ? ` · series: ${mySeries().find((x) => x.id === last.seriesId).name}` : ""}${last.lengthSec && !last.platforms?.length ? ` · ${last.lengthSec} sec each` : ""}${last.language && last.language !== "English" ? ` · ${last.language}` : ""}${last.platforms?.length ? ` · for ${pickPlatforms(last.platforms).map((p) => p.name.split(" ")[0]).join(", ")}` : ""}</p>
+      <p class="dim small" style="text-align:center;margin-top:10px">${last.platforms?.length ? `${count * last.platforms.length} video${count * last.platforms.length > 1 ? "s" : ""} (${count} per platform)` : `${count} video${count > 1 ? "s" : ""}`}${findFormat(type) ? ` · ⭐ ${findFormat(type).name}` : ""}${mySeries().find((x) => x.id === last.seriesId) ? ` · series: ${mySeries().find((x) => x.id === last.seriesId).name}` : ""}${last.lengthSec && !last.platforms?.length ? ` · ${last.lengthSec} sec each` : ""}${last.language && last.language !== "English" ? ` · ${last.language}` : ""}${last.platforms?.length ? ` · for ${pickPlatforms(last.platforms).map((p) => p.name.split(" ")[0]).join(", ")}` : ""}</p>
     </div>
 
     ${recent?.length > 0 && html`<div style="margin-top:40px">
@@ -118,7 +117,7 @@ const mySeries = () => loadSetting("cf-series", []);
 const findFormat = (name) => myFormats().find((f) => f.name.trim().toLowerCase() === String(name || "").trim().toLowerCase());
 
 /** Content type box + the formats Tracy saved (name + how it works). Nothing is built in. */
-function FormatBox({ type, setType, recentTypes, onEnter }) {
+function FormatBox({ type, setType }) {
   const [list, setList] = useState(myFormats);
   const [edit, setEdit] = useState(null); // { id?, name, how }
   const save = (next) => {
@@ -126,7 +125,6 @@ function FormatBox({ type, setType, recentTypes, onEnter }) {
     saveSetting("cf-formats", next);
   };
   const sel = list.find((f) => f.name.trim().toLowerCase() === type.trim().toLowerCase());
-  const others = recentTypes.filter((t) => !list.some((f) => f.name.trim().toLowerCase() === t.toLowerCase()));
   function done() {
     const name = edit.name.trim().slice(0, 60);
     if (!name) return toast("Give the format a name first", true);
@@ -143,16 +141,14 @@ function FormatBox({ type, setType, recentTypes, onEnter }) {
     if (sel?.id === f.id) setType("");
   }
   return html`<div style="margin-top:22px">
-    <label class="lbl">What type of content? <span class="small dim">(optional: leave empty and I'll figure it out)</span></label>
-    <input class="input" value=${type} placeholder="e.g. scary stories with a twist, fast facts, gym motivation, product reviews"
-      onInput=${(e) => setType(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && onEnter()} />
-    ${(list.length > 0 || others.length > 0) && html`<div class="chips" style="margin-top:8px">
-      ${list.map((f) => html`<button class=${"chip" + (sel?.id === f.id ? " on" : "")} style="font-size:14px;min-height:40px" title=${f.how} onClick=${() => setType(sel?.id === f.id ? "" : f.name)}>⭐ ${f.name}</button>`)}
-      ${others.map((t) => html`<button class=${"chip" + (t === type ? " on" : "")} style="font-size:14px;min-height:40px" onClick=${() => setType(t === type ? "" : t)}>${t}</button>`)}</div>`}
+    <label class="lbl">⭐ Format <span class="small dim">(optional: keeps every video in the same style)</span></label>
+    <div class="chips">
+      <button class=${"chip" + (!sel && !edit ? " on" : "")} style="font-size:14px;min-height:40px" onClick=${() => { setType(""); setEdit(null); }}>No format</button>
+      ${list.map((f) => html`<button class=${"chip" + (sel?.id === f.id ? " on" : "")} style="font-size:14px;min-height:40px" title=${f.how} onClick=${() => { setType(f.name); setEdit(null); }}>⭐ ${f.name}</button>`)}
+      <button class=${"chip" + (edit && !edit.id ? " on" : "")} style="font-size:14px;min-height:40px" onClick=${() => { setType(""); setEdit({ name: "", how: "" }); }}>＋ New format</button></div>
     ${!edit && sel && html`<div class="card" style="margin-top:10px;padding:12px">
       <div class="small"><b>⭐ ${sel.name}</b>${sel.how ? html`<div class="dim" style="white-space:pre-wrap;margin-top:4px">${sel.how}</div>` : html`<span class="dim"> · no rules written yet</span>`}</div>
       <div class="row" style="gap:8px;margin-top:8px"><button class="btn small" onClick=${() => setEdit({ ...sel })}>✏️ Edit</button><button class="btn small" onClick=${() => remove(sel)}>🗑 Delete</button></div></div>`}
-    ${!edit && !sel && html`<button class="btn small" style="margin-top:10px" onClick=${() => setEdit({ name: type.trim(), how: "" })}>💾 ${type.trim() ? `Save “${type.trim().slice(0, 30)}” as a format` : "New format"}</button>`}
     ${edit && html`<div class="card" style="margin-top:10px;padding:12px;display:grid;gap:8px">
       <label class="lbl small" style="margin:0">Format name</label>
       <input class="input" value=${edit.name} placeholder="e.g. Live updates horror" onInput=${(e) => setEdit({ ...edit, name: e.target.value })} />

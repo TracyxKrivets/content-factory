@@ -47,8 +47,9 @@ const check = (name, ok, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
 
   // save a format
   await p.fill("textarea >> nth=0", "Make 2 episodes");
-  await p.fill("input.input >> nth=0", "Live updates horror");
-  await p.click("text=/Save “Live updates horror” as a format/");
+  check("no second content box", !(await p.isVisible("text=What type of content?")));
+  await p.click("button.chip:has-text('New format')");
+  await p.fill("input[placeholder='e.g. Live updates horror']", "Live updates horror");
   await p.fill("textarea >> nth=1", "Open with a timestamp like Update 4 - 2:13 AM. Nervous whisper. End on a cliffhanger.");
   await p.click("button:has-text('Save format')"); await p.waitForTimeout(300);
   check("format chip shown", await p.isVisible("button.chip:has-text('⭐ Live updates horror')"));
