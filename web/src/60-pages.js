@@ -757,6 +757,12 @@ async function testKey(name, value) {
   try {
     const res = await calls[name]();
     if (res.ok) return { ok: true, message: "Connected ✓" };
+    const body = await res.clone().text().catch(() => "");
+    // the key is right but there's no money on it yet: say so, instead of "rejected"
+    if (/credit balance|insufficient_quota|exceeded your current quota|billing/i.test(body))
+      return { ok: true, noCredit: true, message: `Key works, but there's no credit on it yet. Add credit on the ${keyLabel(name)} billing page, then press Check again.` };
+    // ElevenLabs keys can be limited to certain jobs; reading voices isn't needed to make voiceovers
+    if (name === "ELEVENLABS_API_KEY" && /missing_permissions/i.test(body)) return { ok: true, message: "Key works (it's limited to some jobs, that's fine for voiceovers)." };
     if (res.status === 401 || res.status === 403 || (res.status === 400 && /api key not valid|API_KEY_INVALID/i.test(await res.clone().text().catch(() => ""))))
       return { ok: false, message: "That key was rejected. Copy it again and paste the whole thing." };
     if (res.status === 429) return { ok: true, message: "Key works (service is busy right now)." };
@@ -795,6 +801,7 @@ function KeyDrop({ results = {}, onTest = () => {}, onAdded = () => {} }) {
     keys.set(name, value);
     onAdded(name, { ok: true, message: "Connected ✓" });
     if (name === "GEMINI_API_KEY") discoverGemini(value).catch(() => {});
+    if (name === "OPENAI_API_KEY") discoverOpenAI(value).catch(() => {});
     return { ok: true, value, name, text: `${keyLabel(name)} key saved${had && had !== value ? " (replaced the old one)" : ""}${note}. Used for: ${jobsFor(name).join(", ")}.` };
   };
   /** Grok, Groq, DeepSeek, OpenRouter…: set the service up (finds its newest model) and save the key. */
@@ -841,7 +848,7 @@ function KeyDrop({ results = {}, onTest = () => {}, onAdded = () => {} }) {
           continue;
         }
         const t = await testKey(k.name, k.value);
-        if (t.ok) res.push(file(k.value, k.name, " and works ✓"));
+        if (t.ok) res.push(t.noCredit ? { ...file(k.value, k.name), ok: false, text: `${keyLabel(k.name)} key saved ✓ but it has no credit yet, so videos will fail until you add some on the ${keyLabel(k.name)} billing page.` } : file(k.value, k.name, " and works ✓"));
         else if (/rejected/.test(t.message) && k.name === "OPENAI_API_KEY" && /^sk-[a-f0-9]{32}$/.test(k.value)) res.push(await service(k.value, "deepseek"));
         else if (/rejected/.test(t.message)) res.push({ ok: false, value: k.value, text: `This looks like ${/^[AEIOU]/.test(keyLabel(k.name)) ? "an" : "a"} ${keyLabel(k.name)} key, but ${keyLabel(k.name)} rejected it. Copy it again (the whole thing) or make a new one.` });
         else res.push(file(k.value, k.name, " (couldn't check it right now)"));

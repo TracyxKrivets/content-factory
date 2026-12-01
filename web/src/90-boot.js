@@ -16,5 +16,5 @@ async function cleanupFiles() {
   await Sync.connect(); // live sync with your other devices (if set up)
   await resumeAll();
   if (!running.size && !queue.length) cleanupFiles().catch(() => {});
-  window.__cf = { db, kv, blobs, keys, running, queue, Sync, live, editScript, update, saveSetting, budget, now }; // for debugging from the console
+  window.__cf = { db, kv, blobs, keys, running, queue, Sync, live, editScript, update, saveSetting, budget, now, providers: { openai: openaiLlm } }; // for debugging from the console
 })();

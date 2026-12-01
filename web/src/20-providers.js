@@ -138,8 +138,8 @@ const anthropicLlm = {
 const openaiLlm = {
   id: "openai", label: "OpenAI API", cap: "llm",
   available: () => canFetch() && !!keys.get("OPENAI_API_KEY"),
-  async complete(r) {
-    const model = MODELS.openai[r.tier];
+  async complete(r, retried) {
+    const model = openaiModel(r.tier);
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST", signal: timeout(120000),
       headers: { Authorization: `Bearer ${keys.get("OPENAI_API_KEY")}`, "Content-Type": "application/json" },
@@ -156,13 +156,42 @@ const openaiLlm = {
         ],
       }),
     });
-    if (!res.ok) throw await httpError(res, "openai");
+    if (!res.ok) {
+      // OpenAI retires models (gpt-4.1 shuts down Jan 2027): find the current ones and try again once
+      if (!retried && [400, 404].includes(res.status) && /model/i.test(await res.clone().text().catch(() => "")) && (await discoverOpenAI())) return this.complete(r, true);
+      throw await httpError(res, "openai");
+    }
     const j = await res.json();
     const text = j.choices?.[0]?.message?.content || "";
     if (!text) throw new ProviderError("bad_output", "Empty reply from OpenAI", { provider: "openai", retryable: true });
     return { text, model, cost: tokenCost(model, j.usage?.prompt_tokens || 0, j.usage?.completion_tokens || 0) };
   },
 };
+/** OpenAI text model for a tier: the newest ones found on the account, else the built-in defaults. */
+const openaiModel = (tier) => loadSetting("cf-openai-models", {})?.[tier] || MODELS.openai[tier];
+/** Ask OpenAI which chat models this key can use and pick the newest cheap + quality ones. */
+async function discoverOpenAI(key = keys.get("OPENAI_API_KEY")) {
+  if (!key || !canFetch()) return false;
+  try {
+    const res = await fetch("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${key}` }, signal: timeout(20000) });
+    if (!res.ok) return false;
+    const now = Date.now() / 1000 + 14 * 86400; // skip models shutting down in the next 2 weeks
+    const ids = ((await res.json()).data || [])
+      .filter((m) => /^gpt-\d/.test(m.id) && !/audio|realtime|tts|transcribe|image|search|codex|instruct|chat-latest|pro|preview|oss|\d{4}-\d{2}-\d{2}/.test(m.id) && !(m.shutdown_date && Date.parse(m.shutdown_date) / 1000 < now))
+      .map((m) => m.id);
+    const ver = (id) => parseFloat((id.match(/^gpt-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+    ids.sort((a, b) => ver(b) - ver(a) || a.length - b.length);
+    const cheap = ids.find((id) => /mini|nano|luna/.test(id)) || ids[0];
+    const quality = ids.find((id) => !/mini|nano/.test(id)) || cheap;
+    if (!cheap) return false;
+    const old = loadSetting("cf-openai-models", {}) || {};
+    saveSetting("cf-openai-models", { cheap, quality });
+    return old.cheap !== cheap || old.quality !== quality;
+  } catch {
+    return false;
+  }
+}
+
 const offlineLlm = {
   id: "offline-writer", label: "Practice writer (templates)", cap: "llm", offline: true,
   available: () => true,
